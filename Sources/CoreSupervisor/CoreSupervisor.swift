@@ -7,12 +7,12 @@ public struct CoreSupervisorConfiguration: Sendable {
     public var homeDirectory: String
     public var socketDirectory: String
     public var clientName: String = "MaClash"
-    public var clientVersion: String = "0.1.0"
+    public var clientVersion: String = "0.1.1"
     public var startupTimeoutMs: Int = 10_000
     public var stopTimeoutMs: Int = 3_000
 
     public init(corePath: String, homeDirectory: String, socketDirectory: String,
-                clientName: String = "MaClash", clientVersion: String = "0.1.0",
+                clientName: String = "MaClash", clientVersion: String = "0.1.1",
                 startupTimeoutMs: Int = 10_000, stopTimeoutMs: Int = 3_000) {
         self.corePath = corePath
         self.homeDirectory = homeDirectory

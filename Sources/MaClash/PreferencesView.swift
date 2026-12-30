@@ -332,7 +332,7 @@ private struct MinimalSettingsView: View {
             }
 
             Section("关于") {
-                LabeledContent("版本", value: "0.1.0")
+                LabeledContent("版本", value: "0.1.1")
                 LabeledContent("许可", value: "GPL-3.0")
                 Link("GitHub 仓库", destination: URL(string: "https://github.com/Kesuan/MaClash")!)
 

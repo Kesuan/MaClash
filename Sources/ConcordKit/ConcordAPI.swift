@@ -43,7 +43,7 @@ public struct EngineStateSnapshot: Equatable, Sendable {
 
 public extension ConcordRPCClient {
     /// `core.hello` must be the first request on a connection. We speak protocol 1.
-    func hello(clientName: String = "MaClash", clientVersion: String = "0.1.0") throws -> CoreHelloSummary {
+    func hello(clientName: String = "MaClash", clientVersion: String = "0.1.1") throws -> CoreHelloSummary {
         let result = try request("core.hello", [
             "protocol": ["min": 1, "max": 1],
             "client": ["name": clientName, "version": clientVersion],

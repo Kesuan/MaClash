@@ -94,7 +94,7 @@ enum M3Probe {
             try ConcordHandshake.respond(on: connection, token: token)
             let rpc = ConcordRPCClient(connection: connection)
             try rpc.start()
-            let hello = try rpc.hello(clientName: "MaClashM3", clientVersion: "0.1.0")
+            let hello = try rpc.hello(clientName: "MaClashM3", clientVersion: "0.1.1")
             print("[M3] core.hello protocol=\(hello.protocolVersion) methods=\(hello.methods.count)")
             _ = try rpc.coreInit(home: MaClashPaths.homeDirectory)
 

@@ -27,7 +27,7 @@ public enum SubscriptionError: Error, LocalizedError, CustomStringConvertible {
 /// source(yaml) --compose patch--> proxy-groups=[] , rules=[user rules..., optional upstream rules..., MATCH,DIRECT],
 /// and keeps the built-in GLOBAL group synchronized to defaultNode for Global mode.
 public final class SubscriptionWorkflow: @unchecked Sendable {
-    public static let userAgent = "MaClash/0.1.0 (Clash; Mihomo)"
+    public static let userAgent = "MaClash/0.1.1 (Clash; Mihomo)"
 
     public let supervisor: CoreSupervisor
     public let database: MaClashDatabase
