@@ -209,6 +209,7 @@ private struct PlainRulesEditorView: View {
                         }
                     }
                 ))
+                .id(editorTab)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)

@@ -280,25 +280,54 @@ struct CodeTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.text = $text
         guard let textView = scrollView.documentView as? NSTextView else { return }
-        if textView.string != text {
-            let selected = textView.selectedRanges
+        guard !textView.hasMarkedText(), textView.string != text else { return }
+
+        let selected = textView.selectedRanges
+        let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+        context.coordinator.isUpdatingFromSwiftUI = true
+        defer { context.coordinator.isUpdatingFromSwiftUI = false }
+
+        textView.breakUndoCoalescing()
+        if textView.shouldChangeText(in: fullRange, replacementString: text) {
+            textView.replaceCharacters(in: fullRange, with: text)
+            textView.didChangeText()
+        } else {
             textView.string = text
-            textView.selectedRanges = selected
+            context.coordinator.undoManager.removeAllActions()
+        }
+
+        let maxLength = (textView.string as NSString).length
+        let clamped = selected.map { value -> NSValue in
+            let range = value.rangeValue
+            let location = min(range.location, maxLength)
+            let length = min(range.length, maxLength - location)
+            return NSValue(range: NSRange(location: location, length: length))
+        }
+        if !clamped.isEmpty {
+            textView.selectedRanges = clamped
         }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
-        @Binding var text: String
+        var text: Binding<String>
+        let undoManager = UndoManager()
+        var isUpdatingFromSwiftUI = false
 
         init(text: Binding<String>) {
-            _text = text
+            self.text = text
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            undoManager
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView else { return }
-            if text != textView.string {
-                text = textView.string
+            guard !isUpdatingFromSwiftUI,
+                  let textView = notification.object as? NSTextView else { return }
+            if text.wrappedValue != textView.string {
+                text.wrappedValue = textView.string
             }
         }
     }
