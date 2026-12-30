@@ -185,16 +185,52 @@ final class AppCoreTests: XCTestCase {
         doc.rulesText = """
         # Comment line is ignored
         - domain-suffix, example.com, NodeA
+        DOMAIN-SUFFIX,opencode.ai
+        PROCESS-NAME-REGEX,(?i)opencode,proxy
+        IP-CIDR,1.2.3.4/24,no-resolve
         IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+        AND,((DOMAIN-SUFFIX,foo.com),(DST-PORT,443))
+        DOMAIN-REGEX,^foo{1,3}$
         """
         XCTAssertEqual(
             wb.ruleLines(doc, defaultNode: "NodeA"),
-            ["DOMAIN-SUFFIX,example.com,NodeA", "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve", "MATCH,NodeA"]
+            [
+                "DOMAIN-SUFFIX,example.com,NodeA",
+                "DOMAIN-SUFFIX,opencode.ai,NodeA",
+                "PROCESS-NAME-REGEX,(?i)opencode,NodeA",
+                "IP-CIDR,1.2.3.4/24,NodeA,no-resolve",
+                "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+                "AND,((DOMAIN-SUFFIX,foo.com),(DST-PORT,443)),NodeA",
+                "DOMAIN-REGEX,^foo{1,3}$,NodeA",
+                "MATCH,DIRECT",
+            ]
+        )
+        // Switching defaultNode moves omitted/PROXY rules to NodeB while keeping pinned NodeA intact.
+        XCTAssertEqual(
+            wb.ruleLines(doc, defaultNode: "NodeB"),
+            [
+                "DOMAIN-SUFFIX,example.com,NodeA",
+                "DOMAIN-SUFFIX,opencode.ai,NodeB",
+                "PROCESS-NAME-REGEX,(?i)opencode,NodeB",
+                "IP-CIDR,1.2.3.4/24,NodeB,no-resolve",
+                "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+                "AND,((DOMAIN-SUFFIX,foo.com),(DST-PORT,443)),NodeB",
+                "DOMAIN-REGEX,^foo{1,3}$,NodeB",
+                "MATCH,DIRECT",
+            ]
         )
         XCTAssertTrue(wb.validate(doc, nodeNames: ["NodeA", "NodeB"]).isEmpty)
 
-        doc.rulesText += "\nDOMAIN,x.com,NoSuchNode"
+        // Missing pinned node fails strict validation, but degrades cleanly when allowed (profile switch/refresh).
+        doc.rulesText += "\nDOMAIN,x.com,NoSuchNode\nDOMAIN,y.com,NoSuchNode"
         XCTAssertFalse(wb.validate(doc, nodeNames: ["NodeA"]).isEmpty)
+        XCTAssertTrue(wb.validate(doc, nodeNames: ["NodeA"], allowMissingPinnedNodes: true).isEmpty)
+        let degraded = wb.resolvedRuleLines(doc, defaultNode: "NodeB", availableNodes: ["NodeB"])
+        XCTAssertEqual(degraded.fallbackPinnedNodes, ["NodeA", "NoSuchNode"])
+        XCTAssertTrue(degraded.lines.contains("DOMAIN-SUFFIX,example.com,NodeB"))
+        XCTAssertTrue(degraded.lines.contains("DOMAIN,x.com,NodeB"))
+        XCTAssertEqual(degraded.lines.last, "MATCH,DIRECT")
+
         try wb.saveDocument(doc)
         XCTAssertEqual(wb.loadDocument(), doc)
     }
@@ -215,29 +251,42 @@ final class AppCoreTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: base, withIntermediateDirectories: true)
         try yaml.write(toFile: subPath, atomically: true, encoding: .utf8)
         let rec = try wf.importFile(path: subPath)
-        let doc = RuleSetDocument(rulesText: "DOMAIN-SUFFIX,example.com,NodeA")
+        let doc = RuleSetDocument(rulesText: """
+        DOMAIN-SUFFIX,example.com,NodeA
+        DOMAIN-SUFFIX,opencode.ai
+        """)
         let result = try wf.activate(profileID: rec.id, ruleDocument: doc)
         XCTAssertEqual(result.warnings, 0)
+        XCTAssertTrue(result.fallbackPinnedNodes.isEmpty)
         try wf.select(id: rec.id)
         try RuleWorkbench(database: db).saveDocument(doc)
         let listed = try supervisor.request("rule.list")
         let rules = listed["rules"] as? [[String: Any]] ?? []
         print("rule.list:", rules.map { "\($0["type"] ?? "")|\($0["payload"] ?? "")|\($0["target"] ?? "")" })
         XCTAssertTrue(rules.contains { (($0["type"] as? String)?.lowercased()) == "domainsuffix" && ($0["payload"] as? String) == "example.com" && ($0["target"] as? String) == "NodeA" })
-        XCTAssertTrue(rules.contains { (($0["type"] as? String)?.lowercased()) == "match" && ($0["target"] as? String) == "NodeA" })
+        XCTAssertTrue(rules.contains { (($0["type"] as? String)?.lowercased()) == "domainsuffix" && ($0["payload"] as? String) == "opencode.ai" && ($0["target"] as? String) == "NodeA" })
+        XCTAssertTrue(rules.contains { (($0["type"] as? String)?.lowercased()) == "match" && ($0["target"] as? String) == "DIRECT" })
 
         let invalid = RuleSetDocument(rulesText: "DOMAIN-SUFFIX,bad.example,MissingNode")
         XCTAssertThrowsError(try wf.activateAtomically(profileID: rec.id, ruleDocument: invalid, rollbackDocument: doc))
         let afterRejectedApply = try supervisor.request("rule.list")
         let restoredRules = afterRejectedApply["rules"] as? [[String: Any]] ?? []
         XCTAssertTrue(restoredRules.contains { (($0["type"] as? String)?.lowercased()) == "domainsuffix" && ($0["payload"] as? String) == "example.com" && ($0["target"] as? String) == "NodeA" })
-        XCTAssertTrue(restoredRules.contains { (($0["type"] as? String)?.lowercased()) == "match" && ($0["target"] as? String) == "NodeA" })
+        XCTAssertTrue(restoredRules.contains { (($0["type"] as? String)?.lowercased()) == "match" && ($0["target"] as? String) == "DIRECT" })
 
+        // Switching defaultNode updates omitted-target rules to NodeB while keeping pinned NodeA intact and MATCH on DIRECT.
         try wf.setDefaultNode("NodeB")
         let afterSwitch = try supervisor.request("rule.list")
         let switchedRules = afterSwitch["rules"] as? [[String: Any]] ?? []
         XCTAssertTrue(switchedRules.contains { (($0["type"] as? String)?.lowercased()) == "domainsuffix" && ($0["payload"] as? String) == "example.com" && ($0["target"] as? String) == "NodeA" })
-        XCTAssertTrue(switchedRules.contains { (($0["type"] as? String)?.lowercased()) == "match" && ($0["target"] as? String) == "NodeB" })
+        XCTAssertTrue(switchedRules.contains { (($0["type"] as? String)?.lowercased()) == "domainsuffix" && ($0["payload"] as? String) == "opencode.ai" && ($0["target"] as? String) == "NodeB" })
+        XCTAssertTrue(switchedRules.contains { (($0["type"] as? String)?.lowercased()) == "match" && ($0["target"] as? String) == "DIRECT" })
+
+        // Non-atomic activate (profile switch/refresh) gracefully degrades missing pinned node to defaultNode.
+        let degradedRes = try wf.activate(profileID: rec.id, ruleDocument: invalid)
+        XCTAssertEqual(degradedRes.fallbackPinnedNodes, ["MissingNode"])
+        let degradedRules = (try supervisor.request("rule.list")["rules"] as? [[String: Any]]) ?? []
+        XCTAssertTrue(degradedRules.contains { (($0["type"] as? String)?.lowercased()) == "domainsuffix" && ($0["payload"] as? String) == "bad.example" && ($0["target"] as? String) == "NodeB" })
         supervisor.stop()
     }
 
@@ -280,6 +329,9 @@ final class AppCoreTests: XCTestCase {
 
         let commentedBadTarget = RuleSetDocument(rulesText: "# DOMAIN-SUFFIX,old.com,DeletedNode\nGEOIP,CN,DIRECT")
         XCTAssertTrue(wb.validate(commentedBadTarget, nodeNames: ["NodeA"]).isEmpty)
+
+        let trailingComma = RuleSetDocument(rulesText: "DOMAIN-SUFFIX,x.com,")
+        XCTAssertTrue(wb.validate(trailingComma, nodeNames: ["NodeA"]).contains { $0.message.contains("目标节点为空") })
     }
 
     func testSystemProxySnapshotPreservedAcrossRepeatedEnablesAndClearedOnRestore() throws {
@@ -453,13 +505,14 @@ final class AppCoreTests: XCTestCase {
         XCTAssertTrue(summaryOn.contains("domainsuffix|icloud.com|DIRECT"))
         XCTAssertTrue(summaryOn.contains("domainkeyword|ads|REJECT"))
         XCTAssertTrue(summaryOn.contains("ipcidr|192.168.0.0/16|DIRECT"))
-        XCTAssertEqual(summaryOn.last, "match||NodeA")
+        XCTAssertEqual(summaryOn.last, "match||DIRECT")
 
-        // Turning off useUpstreamRules keeps only custom rules + MATCH.
+        // Turning off useUpstreamRules keeps only custom rules + MATCH,DIRECT.
         let docDisabled = RuleSetDocument(rulesText: "DOMAIN-SUFFIX,openai.com,NodeB", useUpstreamRules: false)
         let resOff = try wf.activate(profileID: rec.id, ruleDocument: docDisabled)
         XCTAssertEqual(resOff.upstreamRuleCount, 0)
         let listedOff = (try supervisor.request("rule.list")["rules"] as? [[String: Any]]) ?? []
         XCTAssertEqual(listedOff.count, 2)
+        XCTAssertEqual(listedOff.last?["target"] as? String, "DIRECT")
     }
 }

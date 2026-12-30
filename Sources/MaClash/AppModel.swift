@@ -440,6 +440,9 @@ final class AppModel: ObservableObject {
             profiles = (try? workflow.allProfiles()) ?? profiles
             suppressPhaseReactions = false
             isConnectionBusy = false
+            if let notice = pinnedFallbackNotice(for: outcome.0) {
+                showFeedback(notice, kind: .warning)
+            }
         } catch {
             await Task.detached(priority: .userInitiated) {
                 _ = try? proxy.restoreLast()
@@ -700,7 +703,11 @@ final class AppModel: ObservableObject {
                 nodes = outcome.1
                 if wasCapturing { activeMixedPort = outcome.3 ?? activeMixedPort }
                 delayValues = [:]
-                showFeedback("已导入「\(rec.name)」（\(outcome.0.nodeCount) 个节点）", kind: .success)
+                if let notice = pinnedFallbackNotice(for: outcome.0) {
+                    showFeedback("已导入「\(rec.name)」（\(outcome.0.nodeCount) 个节点）；\(notice)", kind: .warning)
+                } else {
+                    showFeedback("已导入「\(rec.name)」（\(outcome.0.nodeCount) 个节点）", kind: .success)
+                }
             } catch {
                 refreshFromStore()
                 showFeedback("导入失败：\(error.localizedDescription)", kind: .error)
@@ -736,7 +743,11 @@ final class AppModel: ObservableObject {
                 mode = outcome.3.mode
                 if wasConnected { activeMixedPort = outcome.3.mixedPort }
                 delayValues = [:]
-                showFeedback("已切换订阅（\(outcome.0.nodeCount) 个节点）", kind: .success)
+                if let notice = pinnedFallbackNotice(for: outcome.0) {
+                    showFeedback("已切换订阅（\(outcome.0.nodeCount) 个节点）；\(notice)", kind: .warning)
+                } else {
+                    showFeedback("已切换订阅（\(outcome.0.nodeCount) 个节点）", kind: .success)
+                }
             } catch {
                 refreshFromStore()
                 showFeedback("切换失败：\(error.localizedDescription)", kind: .error)
@@ -761,6 +772,7 @@ final class AppModel: ObservableObject {
         Task {
             do {
                 let record = try await workflow.refreshProfile(id: id)
+                var fallbackNotice: String?
                 if isCurrentlySelected {
                     let activation = try await Task.detached(priority: .userInitiated) { () throws -> (ActivationResult, [NodeSummary], Int?) in
                         if !wasConnected { _ = try sup.start() }
@@ -773,9 +785,14 @@ final class AppModel: ObservableObject {
                     nodes = activation.1
                     defaultNode = activation.0.defaultNode
                     if wasConnected, let p = activation.2 { activeMixedPort = p }
+                    fallbackNotice = pinnedFallbackNotice(for: activation.0)
                 }
                 profiles = (try? workflow.allProfiles()) ?? profiles
-                showFeedback("订阅「\(record.name)」已更新", kind: .success)
+                if let notice = fallbackNotice {
+                    showFeedback("订阅「\(record.name)」已更新；\(notice)", kind: .warning)
+                } else {
+                    showFeedback("订阅「\(record.name)」已更新", kind: .success)
+                }
             } catch {
                 profiles = (try? workflow.allProfiles()) ?? profiles
                 showFeedback("更新失败：\(error.localizedDescription)", kind: .error)
@@ -955,6 +972,13 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - Plain-Text Rules & JS Script
+
+    private func pinnedFallbackNotice(for result: ActivationResult) -> String? {
+        guard !result.fallbackPinnedNodes.isEmpty else { return nil }
+        let list = result.fallbackPinnedNodes.prefix(3).joined(separator: "、")
+        let suffix = result.fallbackPinnedNodes.count > 3 ? " 等 \(result.fallbackPinnedNodes.count) 个节点" : ""
+        return "自定义规则中指定的「\(list)」\(suffix)不存在，已自动改走当前节点「\(result.defaultNode)」"
+    }
 
     func prepareRuleDraft() {
         if !hasUnsavedRuleChanges {

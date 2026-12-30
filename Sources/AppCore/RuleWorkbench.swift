@@ -1,18 +1,47 @@
 import Foundation
 
+public enum RuleTarget: Equatable, Sendable {
+    /// Follows the user's currently selected default node (omitted target or `PROXY`).
+    case defaultNode
+    /// Built-in Clash/mihomo policy (`DIRECT`, `REJECT`, `REJECT-DROP`).
+    case builtin(String)
+    /// Explicitly pinned to a specific node name from the subscription.
+    case node(String)
+
+    public func resolved(defaultNode: String, availableNodes: Set<String>? = nil) -> (target: String, degradedFromNode: String?) {
+        switch self {
+        case .defaultNode:
+            return (defaultNode, nil)
+        case .builtin(let policy):
+            return (policy, nil)
+        case .node(let name):
+            if let availableNodes, !availableNodes.contains(name) {
+                return (defaultNode, name)
+            }
+            return (name, nil)
+        }
+    }
+}
+
 public struct ParsedRuleLine: Equatable, Sendable {
     public let lineNumber: Int
     public let kind: String
     public let payload: String
-    public let target: String
+    public let target: RuleTarget
     public let option: String?
 
-    public var ruleLine: String {
+    public func ruleLine(defaultNode: String, availableNodes: Set<String>? = nil) -> (line: String, degradedFromNode: String?) {
+        let resolution = target.resolved(defaultNode: defaultNode, availableNodes: availableNodes)
         if let option, !option.isEmpty {
-            return "\(kind),\(payload),\(target),\(option)"
+            return ("\(kind),\(payload),\(resolution.target),\(option)", resolution.degradedFromNode)
         }
-        return "\(kind),\(payload),\(target)"
+        return ("\(kind),\(payload),\(resolution.target)", resolution.degradedFromNode)
     }
+}
+
+public struct ResolvedRuleLines: Equatable, Sendable {
+    public let lines: [String]
+    public let fallbackPinnedNodes: [String]
 }
 
 public struct RuleSetDocument: Codable, Equatable, Sendable {
@@ -108,8 +137,20 @@ public final class RuleWorkbench: @unchecked Sendable {
         "PROCESS-NAME-WILDCARD", "PROCESS-PATH-WILDCARD", "UID", "IN-TYPE", "IN-USER",
         "IN-NAME", "REMATCH-NAME",
     ])
+    public static let defaultNodeAliases: Set<String> = ["PROXY"]
     public static let builtinTargets: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP"]
     private static let knownOptions: Set<String> = ["no-resolve", "src"]
+
+    private static func classifyTarget(_ raw: String) -> RuleTarget {
+        let upper = raw.uppercased()
+        if defaultNodeAliases.contains(upper) {
+            return .defaultNode
+        }
+        if builtinTargets.contains(upper) {
+            return .builtin(upper)
+        }
+        return .node(raw)
+    }
 
     public init(database: MaClashDatabase) { self.database = database }
 
@@ -144,44 +185,69 @@ public final class RuleWorkbench: @unchecked Sendable {
             }
             if line.isEmpty { continue }
 
-            let parts = line.split(separator: ",", omittingEmptySubsequences: false)
+            let parts = UpstreamRuleResolver.splitTopLevelCommas(line)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
 
             let kind = parts[0].uppercased()
             if kind == "MATCH" {
-                issues.append(.init(lineNumber: lineNo, message: "MATCH 无需手写，末尾自动兜底当前默认节点"))
+                issues.append(.init(lineNumber: lineNo, message: "MATCH 无需手写，规则模式末尾自动兜底直连（MATCH,DIRECT）"))
                 continue
             }
             if !allKinds.contains(kind) {
                 issues.append(.init(lineNumber: lineNo, message: "未知规则类型「\(parts[0])」"))
                 continue
             }
-            guard parts.count >= 3 else {
-                issues.append(.init(lineNumber: lineNo, message: "格式应为 类型,匹配值,目标（例如 DOMAIN-SUFFIX,google.com,DIRECT）"))
+            guard parts.count >= 2 else {
+                issues.append(.init(lineNumber: lineNo, message: "格式应为 类型,匹配值[,目标][,选项]（例如 DOMAIN-SUFFIX,opencode.ai）"))
                 continue
             }
 
             let option: String?
-            let target: String
-            let payloadParts: ArraySlice<String>
+            let target: RuleTarget
+            let payload: String
 
-            if parts.count >= 4, knownOptions.contains(parts.last!.lowercased()) {
+            if parts.count == 2 {
+                // Omitted target defaults to the currently selected proxy node.
+                payload = parts[1]
+                target = .defaultNode
+                option = nil
+            } else if parts.count == 3 {
+                if knownOptions.contains(parts[2].lowercased()) {
+                    // Omitted target with trailing option (e.g. IP-CIDR,1.2.3.4/24,no-resolve).
+                    payload = parts[1]
+                    target = .defaultNode
+                    option = parts[2].lowercased()
+                } else {
+                    payload = parts[1]
+                    if parts[2].isEmpty {
+                        issues.append(.init(lineNumber: lineNo, message: "目标节点为空（如需跟随当前节点请省略末尾逗号或填写 PROXY）"))
+                        continue
+                    }
+                    target = classifyTarget(parts[2])
+                    option = nil
+                }
+            } else if knownOptions.contains(parts.last!.lowercased()) {
                 option = parts.last!.lowercased()
-                target = parts[parts.count - 2]
-                payloadParts = parts[1..<(parts.count - 2)]
+                let rawTarget = parts[parts.count - 2]
+                if rawTarget.isEmpty {
+                    issues.append(.init(lineNumber: lineNo, message: "目标节点为空（如需跟随当前节点请省略目标或填写 PROXY）"))
+                    continue
+                }
+                target = classifyTarget(rawTarget)
+                payload = parts[1..<(parts.count - 2)].joined(separator: ",")
             } else {
                 option = nil
-                target = parts.last!
-                payloadParts = parts[1..<(parts.count - 1)]
+                let rawTarget = parts.last!
+                if rawTarget.isEmpty {
+                    issues.append(.init(lineNumber: lineNo, message: "目标节点为空（如需跟随当前节点请省略末尾逗号或填写 PROXY）"))
+                    continue
+                }
+                target = classifyTarget(rawTarget)
+                payload = parts[1..<(parts.count - 1)].joined(separator: ",")
             }
 
-            let payload = payloadParts.joined(separator: ",")
             if payload.isEmpty {
                 issues.append(.init(lineNumber: lineNo, message: "规则匹配值为空"))
-                continue
-            }
-            if target.isEmpty {
-                issues.append(.init(lineNumber: lineNo, message: "目标节点为空"))
                 continue
             }
 
@@ -196,28 +262,62 @@ public final class RuleWorkbench: @unchecked Sendable {
         return (rules, issues)
     }
 
-    public func validate(_ doc: RuleSetDocument, nodeNames: [String]) -> [RuleValidationIssue] {
+    public func validate(
+        _ doc: RuleSetDocument,
+        nodeNames: [String],
+        allowMissingPinnedNodes: Bool = false
+    ) -> [RuleValidationIssue] {
         let parsed = Self.parse(doc.rulesText)
         var issues = parsed.issues
-        let nodes = Set(nodeNames)
-        for rule in parsed.rules {
-            if !(nodes.contains(rule.target) || Self.builtinTargets.contains(rule.target)) {
-                issues.append(.init(lineNumber: rule.lineNumber, message: "目标节点不存在：\(rule.target)"))
+        if !allowMissingPinnedNodes {
+            let nodes = Set(nodeNames)
+            for rule in parsed.rules {
+                if case .node(let name) = rule.target, !nodes.contains(name) {
+                    issues.append(.init(lineNumber: rule.lineNumber, message: "目标节点不存在：\(name)"))
+                }
             }
         }
         return issues.sorted { ($0.lineNumber ?? Int.max) < ($1.lineNumber ?? Int.max) }
     }
 
-    /// Custom user rule lines only (without MATCH).
-    public func customRuleLines(_ doc: RuleSetDocument) -> [String] {
-        Self.parse(doc.rulesText).rules.map(\.ruleLine)
+    /// Custom user rule lines only (without MATCH), resolving `.defaultNode` and optionally
+    /// degrading missing pinned nodes to `defaultNode`.
+    public func customRuleLines(
+        _ doc: RuleSetDocument,
+        defaultNode: String,
+        availableNodes: Set<String>? = nil
+    ) -> ResolvedRuleLines {
+        var lines: [String] = []
+        var degraded: [String] = []
+        var seenDegraded: Set<String> = []
+        for rule in Self.parse(doc.rulesText).rules {
+            let resolved = rule.ruleLine(defaultNode: defaultNode, availableNodes: availableNodes)
+            lines.append(resolved.line)
+            if let missing = resolved.degradedFromNode, seenDegraded.insert(missing).inserted {
+                degraded.append(missing)
+            }
+        }
+        return ResolvedRuleLines(lines: lines, fallbackPinnedNodes: degraded)
     }
 
-    /// Active rule lines for compose: user rules + optional upstream rules + fixed final MATCH defaultNode.
-    public func ruleLines(_ doc: RuleSetDocument, upstreamRules: [String] = [], defaultNode: String) -> [String] {
-        let userLines = customRuleLines(doc)
+    /// Active rule lines for compose: user rules + optional upstream rules + fixed final MATCH,DIRECT.
+    public func resolvedRuleLines(
+        _ doc: RuleSetDocument,
+        upstreamRules: [String] = [],
+        defaultNode: String,
+        availableNodes: Set<String>? = nil
+    ) -> ResolvedRuleLines {
+        let user = customRuleLines(doc, defaultNode: defaultNode, availableNodes: availableNodes)
         let middle = doc.useUpstreamRules ? upstreamRules : []
-        return userLines + middle + ["MATCH,\(defaultNode)"]
+        return ResolvedRuleLines(
+            lines: user.lines + middle + ["MATCH,DIRECT"],
+            fallbackPinnedNodes: user.fallbackPinnedNodes
+        )
+    }
+
+    /// Active rule lines for compose: user rules + optional upstream rules + fixed final MATCH,DIRECT.
+    public func ruleLines(_ doc: RuleSetDocument, upstreamRules: [String] = [], defaultNode: String) -> [String] {
+        resolvedRuleLines(doc, upstreamRules: upstreamRules, defaultNode: defaultNode).lines
     }
 
     public static func activeRuleCount(_ rulesText: String) -> Int {

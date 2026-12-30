@@ -141,22 +141,31 @@ public enum UpstreamRuleResolver {
         return defaultNode
     }
 
-    /// Splits a Clash rule line on commas outside parentheses `(...)` so `AND`/`OR`/`NOT` rules stay intact.
-    private static func splitTopLevelCommas(_ line: String) -> [String] {
+    /// Splits a Clash rule line on commas outside parentheses `(...)` and braces `{...}`
+    /// so `AND`/`OR`/`NOT` and regex quantifiers like `{1,3}` stay intact.
+    internal static func splitTopLevelCommas(_ line: String) -> [String] {
         var result: [String] = []
         var current = ""
-        var depth = 0
+        var parenDepth = 0
+        var braceDepth = 0
         for ch in line {
-            if ch == "(" {
-                depth += 1
+            switch ch {
+            case "(":
+                parenDepth += 1
                 current.append(ch)
-            } else if ch == ")" {
-                depth = max(0, depth - 1)
+            case ")":
+                parenDepth = max(0, parenDepth - 1)
                 current.append(ch)
-            } else if ch == "," && depth == 0 {
+            case "{":
+                braceDepth += 1
+                current.append(ch)
+            case "}":
+                braceDepth = max(0, braceDepth - 1)
+                current.append(ch)
+            case "," where parenDepth == 0 && braceDepth == 0:
                 result.append(current)
                 current = ""
-            } else {
+            default:
                 current.append(ch)
             }
         }

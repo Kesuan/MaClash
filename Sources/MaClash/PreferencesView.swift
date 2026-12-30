@@ -96,18 +96,19 @@ private struct PlainRulesEditorView: View {
                 if editorTab == .rules {
                     Menu("插入") {
                         Button("示例规则") {
-                            let sampleNode = model.defaultNode ?? "DIRECT"
                             let sample = """
-                            # 一行一条 Clash 规则，支持 # 注释
-                            DOMAIN-SUFFIX,openai.com,\(sampleNode)
-                            GEOIP,CN,DIRECT,no-resolve
+                            # 省略目标或写 PROXY：自动跟随当前选中节点
+                            DOMAIN-SUFFIX,opencode.ai
+                            PROCESS-NAME-REGEX,(?i)opencode,PROXY
+                            # 也可显式指定直连、拦截或固定节点
+                            DOMAIN-SUFFIX,internal.local,DIRECT
                             DOMAIN-KEYWORD,ads,REJECT
                             """
                             let current = model.ruleDraft.rulesText.trimmingCharacters(in: .whitespacesAndNewlines)
                             model.updateRulesText(current.isEmpty ? sample : current + "\n" + sample)
                         }
                         if !model.nodes.isEmpty {
-                            Menu("插入节点规则行") {
+                            Menu("插入指定节点规则行") {
                                 ForEach(model.nodes.prefix(25), id: \.name) { node in
                                     Button(node.name) {
                                         let line = "DOMAIN-SUFFIX,example.com,\(node.name)"
@@ -193,7 +194,7 @@ private struct PlainRulesEditorView: View {
                 }
 
                 Text(editorTab == .rules
-                     ? "一行一条 Clash 规则（类型,匹配值,目标），优先于订阅自带规则，支持 # 注释与直接粘贴。"
+                     ? "一行一条 Clash 规则（类型,匹配值[,目标]），省略目标或写 PROXY 默认走当前选中节点，也可显式指定节点 / DIRECT / REJECT。"
                      : "在配置合成前运行 JavaScript（main(config)）；留空表示不启用脚本。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -266,16 +267,16 @@ private struct PlainRulesEditorView: View {
 
     private var upstreamRuleSubtitle: String {
         if model.upstreamRuleCount == 0 {
-            return "当前订阅未包含自带规则。"
+            return "当前订阅未包含自带规则；未命中自定义规则的流量默认直连（DIRECT）。"
         }
         if model.ruleDraft.useUpstreamRules {
-            return "自动保留直连/拦截，其余代理组折叠为当前默认节点，排在下方自定义规则之后。"
+            return "保留直连/拦截，其余代理组折叠为当前选中节点，排在下方自定义规则之后，未命中默认直连。"
         }
-        return "已关闭：仅生效下方自定义规则，未命中流量直接走当前默认节点。"
+        return "已关闭：仅生效下方自定义规则，未命中流量默认直连（DIRECT）。"
     }
 
     private var rulePrioritySummary: String {
-        let fallback = "MATCH,\(model.defaultNode ?? "当前默认节点")"
+        let fallback = "MATCH,DIRECT"
         if model.ruleDraft.useUpstreamRules && model.upstreamRuleCount > 0 {
             return "顺序：自定义规则 → 订阅规则(\(String(model.upstreamRuleCount))) → \(fallback)"
         }

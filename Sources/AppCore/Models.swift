@@ -98,12 +98,23 @@ public struct ActivationResult: Equatable, Sendable {
     public let digest: String?
     public let warnings: Int
     public let upstreamRuleCount: Int
+    /// Pinned custom-rule node names that were missing in the active subscription
+    /// and automatically degraded to `defaultNode` during activation.
+    public let fallbackPinnedNodes: [String]
 
-    public init(nodeCount: Int, defaultNode: String, digest: String?, warnings: Int, upstreamRuleCount: Int = 0) {
+    public init(
+        nodeCount: Int,
+        defaultNode: String,
+        digest: String?,
+        warnings: Int,
+        upstreamRuleCount: Int = 0,
+        fallbackPinnedNodes: [String] = []
+    ) {
         self.nodeCount = nodeCount
         self.defaultNode = defaultNode
         self.digest = digest
         self.warnings = warnings
         self.upstreamRuleCount = upstreamRuleCount
+        self.fallbackPinnedNodes = fallbackPinnedNodes
     }
 }

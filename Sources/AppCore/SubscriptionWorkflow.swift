@@ -24,7 +24,7 @@ public enum SubscriptionError: Error, LocalizedError, CustomStringConvertible {
 
 /// Subscriptions are saved as raw YAML files; SQLite keeps metadata.
 /// Activation turns a subscription into the **no-proxy-group** model:
-/// source(yaml) --compose patch--> proxy-groups=[] , rules=[user rules..., MATCH,<defaultNode>],
+/// source(yaml) --compose patch--> proxy-groups=[] , rules=[user rules..., optional upstream rules..., MATCH,DIRECT],
 /// and keeps the built-in GLOBAL group synchronized to defaultNode for Global mode.
 public final class SubscriptionWorkflow: @unchecked Sendable {
     public static let userAgent = "MaClash/0.1.0 (Clash; Mihomo)"
@@ -185,26 +185,27 @@ public final class SubscriptionWorkflow: @unchecked Sendable {
 
     public func selectableNodes() throws -> [NodeSummary] { try fetchProxyGroups().selectableNodes }
 
-    /// 1) apply raw source only to learn its nodes; 2) apply compose with no groups + MATCH default.
+    /// 1) apply raw source only to learn its nodes; 2) apply compose with no groups + MATCH,DIRECT.
     @discardableResult
     public func activate(profileID: String) throws -> ActivationResult {
-        try activateInternal(profileID: profileID, ruleDocument: nil)
+        try activateInternal(profileID: profileID, ruleDocument: nil, allowMissingPinnedNodes: true)
     }
 
     /// Use the user's rule workbench document in the compose recipe.
+    /// Pinned custom-rule nodes absent from the subscription automatically degrade to `defaultNode`.
     @discardableResult
     public func activate(profileID: String, ruleDocument: RuleSetDocument) throws -> ActivationResult {
-        try activateInternal(profileID: profileID, ruleDocument: ruleDocument)
+        try activateInternal(profileID: profileID, ruleDocument: ruleDocument, allowMissingPinnedNodes: true)
     }
 
-    /// Applies a candidate document and restores the last active document if the core rejects it.
+    /// Applies a candidate document (with strict node validation) and restores the last active document if rejected.
     public func activateAtomically(profileID: String, ruleDocument: RuleSetDocument,
                                    rollbackDocument: RuleSetDocument) throws -> ActivationResult {
         do {
-            return try activateInternal(profileID: profileID, ruleDocument: ruleDocument)
+            return try activateInternal(profileID: profileID, ruleDocument: ruleDocument, allowMissingPinnedNodes: false)
         } catch let originalError {
             do {
-                _ = try activateInternal(profileID: profileID, ruleDocument: rollbackDocument)
+                _ = try activateInternal(profileID: profileID, ruleDocument: rollbackDocument, allowMissingPinnedNodes: true)
             } catch let rollbackError {
                 throw RuleWorkbenchError.rollbackFailed(
                     "应用失败：\(originalError.localizedDescription)；恢复上一版也失败：\(rollbackError.localizedDescription)"
@@ -214,7 +215,11 @@ public final class SubscriptionWorkflow: @unchecked Sendable {
         }
     }
 
-    private func activateInternal(profileID: String, ruleDocument: RuleSetDocument?) throws -> ActivationResult {
+    private func activateInternal(
+        profileID: String,
+        ruleDocument: RuleSetDocument?,
+        allowMissingPinnedNodes: Bool
+    ) throws -> ActivationResult {
         guard var record = try allProfiles().first(where: { $0.id == profileID }) else {
             throw SubscriptionError.notFound(profileID)
         }
@@ -237,7 +242,7 @@ public final class SubscriptionWorkflow: @unchecked Sendable {
             defaultNode = nodes.map(\.name).sorted().first ?? nodes[0].name
         }
 
-        // (b) Compose: no proxy-groups; rules = [user rules..., optional folded upstream rules..., MATCH,<defaultNode>].
+        // (b) Compose: no proxy-groups; rules = [user rules..., optional folded upstream rules..., MATCH,DIRECT].
         let nodeNames = Set(nodes.map(\.name))
         let shouldIncludeUpstream = ruleDocument?.useUpstreamRules ?? true
         let foldedUpstream: [String] = shouldIncludeUpstream
@@ -249,13 +254,18 @@ public final class SubscriptionWorkflow: @unchecked Sendable {
             )
             : []
 
-        var ruleLines = foldedUpstream + ["MATCH,\(defaultNode)"]
+        var ruleLines = foldedUpstream + ["MATCH,DIRECT"]
+        var fallbackPinnedNodes: [String] = []
         var composePatch: [[String: Any]] = [
             ["op": "replace", "path": "/proxy-groups", "value": [Any]()],
         ]
         if let ruleDocument {
             let workbench = RuleWorkbench(database: database)
-            let issues = workbench.validate(ruleDocument, nodeNames: nodes.map(\.name))
+            let issues = workbench.validate(
+                ruleDocument,
+                nodeNames: nodes.map(\.name),
+                allowMissingPinnedNodes: allowMissingPinnedNodes
+            )
             if !issues.isEmpty {
                 let text = issues.map { issue in
                     if let line = issue.lineNumber { return "第 \(line) 行：\(issue.message)" }
@@ -263,7 +273,14 @@ public final class SubscriptionWorkflow: @unchecked Sendable {
                 }.joined(separator: "；")
                 throw RuleWorkbenchError.invalidRule(text)
             }
-            ruleLines = workbench.ruleLines(ruleDocument, upstreamRules: foldedUpstream, defaultNode: defaultNode)
+            let resolved = workbench.resolvedRuleLines(
+                ruleDocument,
+                upstreamRules: foldedUpstream,
+                defaultNode: defaultNode,
+                availableNodes: allowMissingPinnedNodes ? nodeNames : nil
+            )
+            ruleLines = resolved.lines
+            fallbackPinnedNodes = resolved.fallbackPinnedNodes
         }
         composePatch.append(["op": "replace", "path": "/rules", "value": ruleLines])
         var simpleRecipe: [String: Any] = [
@@ -301,7 +318,8 @@ public final class SubscriptionWorkflow: @unchecked Sendable {
             defaultNode: defaultNode,
             digest: digest,
             warnings: warnings,
-            upstreamRuleCount: foldedUpstream.count
+            upstreamRuleCount: foldedUpstream.count,
+            fallbackPinnedNodes: fallbackPinnedNodes
         )
     }
 
