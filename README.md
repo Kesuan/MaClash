@@ -43,9 +43,9 @@ open dist/MaClash.app
 
 ### 开启虚拟网卡（TUN）
 
-1. 在菜单栏面板点击「虚拟网卡」，或在「规则与设置 → 设置」中点击「注册后台服务」。
-2. 在 **系统设置 → 通用 → 登录项与扩展** 中允许 MaClash 后台运行。
-3. 返回 MaClash 开启「虚拟网卡」即可接管本机全部 TCP/UDP 流量。
+1. 在菜单栏面板点击「虚拟网卡（需安装）」，或在「规则与设置 → 设置」中点击「安装后台服务」。
+2. 在弹出的 macOS 系统管理员授权框中输入密码（或使用触控 ID），将最小权限后台服务安装到 `/Library/Application Support/MaClash/helper` 与 `/Library/LaunchDaemons/com.maclash.app.helper.plist`。
+3. 安装完成后即可随时直接开关「虚拟网卡」接管本机全部 TCP/UDP 流量（支持无 Developer ID 证书的 ad-hoc 分发包与版本平滑升级）。
 
 ## 快捷键
 
@@ -63,7 +63,7 @@ open dist/MaClash.app
 | `CoreSupervisor` | `Sources/CoreSupervisor` | 核心进程生命周期管理、异常检测与优雅退出 |
 | `AppCore` | `Sources/AppCore` | SQLite 持久化、订阅与配置合成、系统代理快照、纯文本规则校验、TUN Helper 协议 |
 | `MaClash` | `Sources/MaClash` | 菜单栏 Popover 主界面、轻量「规则与设置」窗口与应用状态管理 |
-| `MaClashHelper` | `Sources/MaClashHelper` | 基于 `SMAppService` 与 `NSXPCListener` 的最小权限 TUN 守护进程 |
+| `MaClashHelper` | `Sources/MaClashHelper` | 基于 `/Library/LaunchDaemons` 与 `NSXPCListener` 的最小权限 TUN 守护进程 |
 
 运行单元测试：
 
