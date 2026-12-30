@@ -93,28 +93,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatusItem() {
         guard let button = statusItem?.button else { return }
-        let symbol: String
-        let color: NSColor?
+        let image: NSImage?
         switch model.displayPhase {
         case .connected:
-            symbol = model.tunnelEnabled ? "shield.lefthalf.filled" : "network"
-            color = .systemGreen
+            image = model.tunnelEnabled
+                ? NSImage(systemSymbolName: "shield.lefthalf.filled", accessibilityDescription: "MaClash")
+                : Self.connectedLogo
         case .starting, .stopping:
-            symbol = "network"
-            color = .systemOrange
+            image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: "MaClash")
         case .failed:
-            symbol = "exclamationmark.network"
-            color = .systemRed
+            image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "MaClash")
         case .idle:
-            symbol = "network"
-            // Let the menu bar choose its foreground against the current wallpaper.
-            color = nil
+            image = Self.menuLogo
         }
-        let image = symbol == "network" ? Self.menuLogo : NSImage(systemSymbolName: symbol, accessibilityDescription: "MaClash")
+        // Let the menu bar adapt every template to its background, including while highlighted.
         image?.isTemplate = true
         button.image = image
         button.imagePosition = .imageOnly
-        button.contentTintColor = color
         button.toolTip = "MaClash · \(model.statusTitle)"
         button.setAccessibilityLabel("MaClash，\(model.statusTitle)")
     }
@@ -125,6 +120,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return NSImage(systemSymbolName: "network", accessibilityDescription: "MaClash")
         }
         image.size = NSSize(width: 18, height: 18)
+        image.accessibilityDescription = "MaClash"
+        return image
+    }()
+
+    private static let connectedLogo: NSImage? = {
+        guard let logo = menuLogo else { return nil }
+        let image = NSImage(size: NSSize(width: 24, height: 18), flipped: false) { _ in
+            logo.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 19, y: 6.5, width: 5, height: 5)).fill()
+            return true
+        }
         image.accessibilityDescription = "MaClash"
         return image
     }()
