@@ -151,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPopover() {
         guard let button = statusItem.button else { return }
+        model.refreshTunnelStatus()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -180,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func openPreferencesWindow() {
         if popover.isShown { popover.performClose(nil) }
+        model.refreshTunnelStatus()
         if preferencesWindow == nil {
             let win = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 580, height: 500),

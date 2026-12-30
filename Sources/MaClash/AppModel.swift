@@ -1,7 +1,6 @@
 import Foundation
 import AppKit
 import Combine
-import ServiceManagement
 import CoreSupervisor
 import ConcordKit
 import AppCore
@@ -220,14 +219,21 @@ final class AppModel: ObservableObject {
         profiles.first(where: { $0.id == selectedProfileID })
     }
 
+    var isTunnelServiceInstalled: Bool {
+        tunnelServiceStatus == TunnelServiceStatus.installed.rawValue
+    }
+
+    var tunnelServiceNeedsUpdate: Bool {
+        tunnelServiceStatus == TunnelServiceStatus.needsUpdate.rawValue
+    }
+
     var tunnelStatusTitle: String {
         if tunnelEnabled { return "已开启" }
-        switch tunnelServiceController.status {
-        case .notRegistered: return "未授权"
-        case .enabled: return "已授权"
-        case .requiresApproval: return "待系统允许"
-        case .notFound: return "未安装"
-        @unknown default: return "未知"
+        switch tunnelServiceStatus {
+        case TunnelServiceStatus.notInstalled.rawValue: return "未安装"
+        case TunnelServiceStatus.needsUpdate.rawValue: return "需更新"
+        case TunnelServiceStatus.installed.rawValue: return "已就绪"
+        default: return "未知"
         }
     }
 
@@ -394,7 +400,7 @@ final class AppModel: ObservableObject {
 
         // Guarantee at least one capture method turns on when flipping the Master Switch ON.
         var wantSystemProxy = preferredSystemProxy
-        let wantTunnel = preferredTunnel && tunnelServiceController.status == .enabled
+        var wantTunnel = preferredTunnel && tunnelServiceController.isInstalled
         if !wantSystemProxy && !wantTunnel {
             wantSystemProxy = true
             preferredSystemProxy = true
@@ -406,23 +412,42 @@ final class AppModel: ObservableObject {
         let document = ruleDocument
         let sup = supervisor
         let helper = tunnelHelperClient
+        let controller = tunnelServiceController
         let proxy = systemProxy
 
         do {
+            if wantTunnel {
+                let readiness = try await Task.detached(priority: .userInitiated) {
+                    try controller.ensureReady(client: helper)
+                }.value
+                tunnelServiceStatus = controller.statusText
+                if case .userCanceled = readiness {
+                    wantTunnel = false
+                    if !wantSystemProxy {
+                        isConnectionBusy = false
+                        suppressPhaseReactions = false
+                        showFeedback("已取消管理员授权", kind: .info)
+                        return
+                    }
+                }
+            }
+
+            let useTunnel = wantTunnel
+            let useSystemProxy = wantSystemProxy
             let outcome = try await Task.detached(priority: .userInitiated) { () throws -> (ActivationResult, [NodeSummary], GeneralStateSnapshot, Bool, Bool) in
                 if sup.phase != .idle { sup.stop() }
-                _ = try sup.start(externalController: wantTunnel ? helper : nil)
+                _ = try sup.start(externalController: useTunnel ? helper : nil)
                 let result = try workflow.activate(profileID: profileID, ruleDocument: document)
                 let nodes = try workflow.selectableNodes()
                 let general = try workflow.general()
 
                 var tunActive = false
-                if wantTunnel {
+                if useTunnel {
                     _ = try workflow.startTunnel()
                     tunActive = true
                 }
                 var sysActive = false
-                if wantSystemProxy {
+                if useSystemProxy {
                     try proxy.enable(port: general.mixedPort)
                     settings.systemProxyEnabled = true
                     sysActive = true
@@ -568,19 +593,15 @@ final class AppModel: ObservableObject {
         Task {
             do {
                 if enabled {
-                    let status = try await Task.detached(priority: .userInitiated) { () throws -> SMAppService.Status in
-                        if controller.status != .enabled { try controller.register() }
-                        return controller.status
+                    let readiness = try await Task.detached(priority: .userInitiated) { () throws -> TunnelHelperReadiness in
+                        try controller.ensureReady(client: helper)
                     }.value
-                    guard status == .enabled else {
-                        if status == .requiresApproval {
-                            TunnelServiceController.openSystemSettingsLoginItems()
-                        }
+                    if case .userCanceled = readiness {
                         tunnelServiceStatus = controller.statusText
                         isTunnelBusy = false
                         suppressPhaseReactions = false
-                        tunnelMessage = "请在「系统设置 → 通用 → 登录项与扩展」中允许 MaClash 后台运行"
-                        showFeedback("请先在系统设置中允许 MaClash 后台服务", kind: .warning)
+                        tunnelMessage = "已取消管理员授权"
+                        showFeedback("已取消管理员授权", kind: .info)
                         return
                     }
                 }
@@ -639,6 +660,7 @@ final class AppModel: ObservableObject {
                     activeMixedPort = nil
                     showFeedback("虚拟网卡开启失败：\(error.localizedDescription)", kind: .error)
                 }
+                tunnelServiceStatus = controller.statusText
                 isTunnelBusy = false
                 suppressPhaseReactions = false
             }
@@ -1068,53 +1090,70 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: - TUN Helper Authorization (Settings)
+    // MARK: - TUN Helper Installation (Settings)
 
     func refreshTunnelStatus() {
-        tunnelServiceStatus = tunnelServiceController.statusText
-    }
-
-    func registerTunnelHelper() {
         let controller = tunnelServiceController
         Task {
+            let statusText = await Task.detached(priority: .utility) { controller.statusText }.value
+            tunnelServiceStatus = statusText
+        }
+    }
+
+    func installTunnelHelper() {
+        let controller = tunnelServiceController
+        let helper = tunnelHelperClient
+        let forceReinstall = isTunnelServiceInstalled
+        Task {
             do {
-                let (status, text) = try await Task.detached(priority: .userInitiated) { () throws -> (SMAppService.Status, String) in
-                    try controller.register()
-                    return (controller.status, controller.statusText)
+                let (readiness, text) = try await Task.detached(priority: .userInitiated) { () throws -> (TunnelHelperReadiness, String) in
+                    let readiness = try controller.ensureReady(client: helper, forceReinstall: forceReinstall)
+                    return (readiness, controller.statusText)
                 }.value
                 tunnelServiceStatus = text
-                if status == .requiresApproval {
-                    TunnelServiceController.openSystemSettingsLoginItems()
-                    tunnelMessage = "请在「系统设置 → 通用 → 登录项与扩展」中允许 MaClash 后台运行"
-                    showFeedback("请在系统设置中允许 MaClash 后台服务", kind: .warning)
-                } else {
-                    tunnelMessage = "后台服务状态：\(tunnelStatusTitle)"
-                    showFeedback("后台服务已就绪", kind: .success)
+                switch readiness {
+                case .userCanceled:
+                    tunnelMessage = "已取消管理员授权"
+                    showFeedback("已取消管理员授权", kind: .info)
+                case .ready(let reinstalled):
+                    tunnelMessage = reinstalled ? "虚拟网卡后台服务已安装并就绪" : "后台服务状态：\(tunnelStatusTitle)"
+                    showFeedback(reinstalled ? "后台服务已安装并就绪" : "后台服务已就绪", kind: .success)
                 }
             } catch {
                 tunnelServiceStatus = controller.statusText
-                tunnelMessage = "注册失败：\(error.localizedDescription)"
-                showFeedback("注册后台服务失败：\(error.localizedDescription)", kind: .error)
+                tunnelMessage = "安装失败：\(error.localizedDescription)"
+                showFeedback("安装后台服务失败：\(error.localizedDescription)", kind: .error)
             }
         }
     }
 
-    func unregisterTunnelHelper() {
+    func uninstallTunnelHelper() {
         guard !tunnelEnabled else {
-            showFeedback("请先关闭虚拟网卡再注销服务", kind: .warning)
+            showFeedback("请先关闭虚拟网卡再卸载服务", kind: .warning)
             return
         }
         let controller = tunnelServiceController
+        let helper = tunnelHelperClient
         Task {
-            await Task.detached(priority: .userInitiated) { try? controller.unregister() }.value
-            tunnelServiceStatus = controller.statusText
-            tunnelMessage = "已注销后台服务"
-            showFeedback("后台服务已注销", kind: .info)
+            do {
+                let text = try await Task.detached(priority: .userInitiated) { () throws -> String in
+                    helper.disconnect()
+                    try controller.uninstall()
+                    return controller.statusText
+                }.value
+                tunnelServiceStatus = text
+                tunnelMessage = "已卸载后台服务"
+                showFeedback("后台服务已卸载", kind: .info)
+            } catch TunnelServiceError.userCanceled {
+                tunnelServiceStatus = controller.statusText
+                tunnelMessage = "已取消管理员授权"
+                showFeedback("已取消管理员授权", kind: .info)
+            } catch {
+                tunnelServiceStatus = controller.statusText
+                tunnelMessage = "卸载失败：\(error.localizedDescription)"
+                showFeedback("卸载后台服务失败：\(error.localizedDescription)", kind: .error)
+            }
         }
-    }
-
-    func openTunnelSettings() {
-        TunnelServiceController.openSystemSettingsLoginItems()
     }
 
     func pingTunnelHelper() {

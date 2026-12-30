@@ -4,20 +4,18 @@
 <dict>
 	<key>Label</key>
 	<string>com.maclash.app.helper</string>
-	<key>BundleProgram</key>
-	<string>Contents/MacOS/MaClashHelper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/MaClash/helper/MaClashHelper</string>
+	</array>
 	<key>MachServices</key>
 	<dict>
 		<key>com.maclash.app.helper</key>
 		<true/>
 	</dict>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<true/>
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<key>ThrottleInterval</key>
-	<integer>1</integer>
+	<integer>5</integer>
 </dict>
 </plist>

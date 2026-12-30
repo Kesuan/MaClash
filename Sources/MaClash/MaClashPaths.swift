@@ -14,7 +14,7 @@ enum MaClashPaths {
     static var homeDirectory: String { applicationSupport + "/core-home" }
     static var socketDirectory: String { applicationSupport + "/run" }
     static var databasePath: String { applicationSupport + "/maclash.sqlite" }
-    static var profilesDirectory: String { applicationSupport + "/profiles" }
+    static var profilesDirectory: String { homeDirectory + "/profiles" }
     static var systemProxySnapshotPath: String { applicationSupport + "/system-proxy-snapshot.json" }
 
     static var defaultCorePath: String {

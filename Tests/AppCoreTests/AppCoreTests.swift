@@ -174,6 +174,133 @@ final class AppCoreTests: XCTestCase {
         XCTAssertEqual(TunnelHelperContract.machServiceName, "com.maclash.app.helper")
     }
 
+    private final class FakeTunnelService: TunnelServiceManaging {
+        var status: TunnelServiceStatus
+        var statusAfterInstall: TunnelServiceStatus = .installed
+        var installError: Error?
+        var installCount = 0
+        var uninstallCount = 0
+
+        init(status: TunnelServiceStatus) {
+            self.status = status
+        }
+
+        func install() throws {
+            installCount += 1
+            if let err = installError { throw err }
+            status = statusAfterInstall
+        }
+
+        func uninstall() throws {
+            uninstallCount += 1
+            status = .notInstalled
+        }
+    }
+
+    private final class FakeTunnelPinger: TunnelHelperPinging {
+        var responses: [Result<String, Error>]
+        var pingCount = 0
+        var disconnectCount = 0
+
+        init(responses: [Result<String, Error>]) {
+            self.responses = responses
+        }
+
+        func ping(timeout: TimeInterval) -> Result<String, Error> {
+            pingCount += 1
+            if responses.isEmpty { return .failure(TunnelHelperError.timeout) }
+            return responses.removeFirst()
+        }
+
+        func disconnect() {
+            disconnectCount += 1
+        }
+    }
+
+    func testTunnelServiceEnsureReadyFastPath() throws {
+        let service = FakeTunnelService(status: .installed)
+        let client = FakeTunnelPinger(responses: [.success("ok")])
+        let result = try TunnelServiceController.ensureReady(service: service, client: client, pingTimeout: 1, reloadDelay: 0)
+        XCTAssertEqual(result, .ready(reinstalled: false))
+        XCTAssertEqual(service.installCount, 0)
+        XCTAssertEqual(client.pingCount, 1)
+    }
+
+    func testTunnelServiceEnsureReadyReinstallsWhenStaleOrOutdated() throws {
+        let service = FakeTunnelService(status: .installed)
+        let client = FakeTunnelPinger(responses: [.failure(TunnelHelperError.timeout), .success("ok")])
+        let result = try TunnelServiceController.ensureReady(service: service, client: client, pingTimeout: 1, reloadDelay: 0)
+        XCTAssertEqual(result, .ready(reinstalled: true))
+        XCTAssertEqual(service.installCount, 1)
+        XCTAssertEqual(client.disconnectCount, 1)
+        XCTAssertEqual(client.pingCount, 2)
+
+        let outdated = FakeTunnelService(status: .needsUpdate)
+        let client2 = FakeTunnelPinger(responses: [.success("ok")])
+        let result2 = try TunnelServiceController.ensureReady(service: outdated, client: client2, pingTimeout: 1, reloadDelay: 0)
+        XCTAssertEqual(result2, .ready(reinstalled: true))
+        XCTAssertEqual(outdated.installCount, 1)
+        XCTAssertEqual(client2.pingCount, 1)
+    }
+
+    func testTunnelServiceEnsureReadyHandlesUserCancel() throws {
+        let service = FakeTunnelService(status: .notInstalled)
+        service.installError = TunnelServiceError.userCanceled
+        let client = FakeTunnelPinger(responses: [])
+        let result = try TunnelServiceController.ensureReady(service: service, client: client, pingTimeout: 1, reloadDelay: 0)
+        XCTAssertEqual(result, .userCanceled)
+        XCTAssertEqual(service.installCount, 1)
+        XCTAssertEqual(client.pingCount, 0)
+    }
+
+    func testTunnelServiceEnsureReadyThrowsWhenStillUnreachableAfterInstall() {
+        let service = FakeTunnelService(status: .installed)
+        let client = FakeTunnelPinger(responses: [.failure(TunnelHelperError.timeout), .failure(TunnelHelperError.timeout)])
+        XCTAssertThrowsError(
+            try TunnelServiceController.ensureReady(service: service, client: client, pingTimeout: 1, reloadDelay: 0)
+        )
+        XCTAssertEqual(service.installCount, 1)
+        XCTAssertEqual(client.disconnectCount, 2)
+    }
+
+    func testTunnelServiceControllerStatusDetectionAndPlist() throws {
+        let base = tempBase("tunnel-ctrl")
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let installDir = base + "/helper"
+        let plistPath = base + "/com.maclash.app.helper.plist"
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: installDir, withIntermediateDirectories: true)
+
+        let runner = FakeRunner()
+        let ctrl = TunnelServiceController(
+            bundle: .main,
+            runner: runner,
+            installDirectory: installDir,
+            launchDaemonPlistPath: plistPath
+        )
+        XCTAssertEqual(ctrl.status, .notInstalled)
+
+        let plistContent = TunnelServiceController.daemonPlistContent(helperExecutablePath: ctrl.installedHelperPath)
+        XCTAssertTrue(plistContent.contains("<key>ProgramArguments</key>"))
+        XCTAssertTrue(plistContent.contains(ctrl.installedHelperPath))
+        XCTAssertTrue(plistContent.contains("<key>com.maclash.app.helper</key>"))
+        XCTAssertFalse(plistContent.contains("<key>KeepAlive</key>"))
+        XCTAssertTrue(TunnelServiceController.isUserCanceledMessage("execution error: User canceled. (-128)"))
+        XCTAssertTrue(TunnelServiceController.isUserCanceledMessage("用户已取消。(-128)"))
+
+        try plistContent.write(toFile: plistPath, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\n".write(toFile: ctrl.installedHelperPath, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\n".write(toFile: ctrl.installedCorePath, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ctrl.installedHelperPath)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ctrl.installedCorePath)
+        try "hash-a\n".write(toFile: ctrl.installedHelperHashPath, atomically: true, encoding: .utf8)
+        try "hash-b\n".write(toFile: ctrl.installedCoreHashPath, atomically: true, encoding: .utf8)
+
+        // FakeRunner returns exit 0 for launchctl print, so installed files are detected;
+        // if FlClashCore exists on host its hash differs from "hash-b", yielding .needsUpdate; otherwise .installed.
+        XCTAssertTrue(ctrl.status == .installed || ctrl.status == .needsUpdate)
+    }
+
     func testRuleWorkbenchValidationAndPersistence() throws {
         let base = tempBase("rules")
         defer { try? FileManager.default.removeItem(atPath: base) }

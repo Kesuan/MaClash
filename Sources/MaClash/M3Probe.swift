@@ -7,8 +7,8 @@ enum M3Probe {
     static func runExternalSupervisorProbe() -> Int32 {
         let controller = TunnelServiceController()
         print("[M6] helper status=\(controller.statusText)")
-        guard controller.status == .enabled else {
-            print("[M6] RESULT: SKIP helper is not approved")
+        guard controller.status == .installed else {
+            print("[M6] RESULT: SKIP helper is not installed")
             return 2
         }
         let base = "/tmp/maclash-m6-tun-\(UUID().uuidString.prefix(8))"
@@ -23,7 +23,7 @@ enum M3Probe {
                 stopTimeoutMs: 3_000
             ))
             _ = try supervisor.start(externalController: TunnelHelperClient())
-            let configPath = base + "/direct.yaml"
+            let configPath = base + "/home/direct.yaml"
             try """
             mixed-port: 17970
             allow-lan: false
@@ -57,26 +57,16 @@ enum M3Probe {
         let controller = TunnelServiceController()
         print("[M3] before status=\(controller.statusText)")
         if ProcessInfo.processInfo.environment["M3_UNREGISTER_ONLY"] == "1" {
-            do { try controller.unregister(); print("[M3] unregister only done") } catch { print("[M3] unregister only err: \(error)") }
+            do { try controller.uninstall(); print("[M3] uninstall only done") } catch { print("[M3] uninstall only err: \(error)") }
             print("[M3] after=\(controller.statusText)")
             return 0
         }
-        if ProcessInfo.processInfo.environment["M3_RELOAD_HELPER"] == "1" {
-            do { try controller.unregister(); print("[M3] unregistered for reload") } catch { print("[M3] unregister reload threw: \(error)") }
-            sleep(1)
+        if ProcessInfo.processInfo.environment["M3_RELOAD_HELPER"] == "1" || controller.status != .installed {
+            do { try controller.install(); print("[M3] install() ok") }
+            catch { print("[M3] install() threw: \(error)"); return 1 }
+            print("[M3] status after install=\(controller.statusText)")
         }
-        for attempt in 0..<3 {
-            do { try controller.register(); print("[M3] register() attempt \(attempt) ok") }
-            catch { print("[M3] register() attempt \(attempt) threw: \(error)") }
-            print("[M3] status after register=\(controller.statusText)")
-            if controller.status == .enabled { break }
-            if controller.status == .requiresApproval {
-                TunnelServiceController.openSystemSettingsLoginItems()
-                print("[M3] opened System Settings Login Items; waiting for approval...")
-                sleep(3)
-            }
-        }
-        guard controller.status == .enabled else { print("[M3] RESULT: FAIL status=\(controller.statusText)"); return 1 }
+        guard controller.status == .installed else { print("[M3] RESULT: FAIL status=\(controller.statusText)"); return 1 }
 
         let client = TunnelHelperClient()
         client.connect()

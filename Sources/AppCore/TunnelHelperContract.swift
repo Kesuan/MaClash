@@ -6,8 +6,16 @@ public enum TunnelHelperContract {
     public static let plistName = "com.maclash.app.helper.plist"
     public static let label = "com.maclash.app.helper"
     public static let appBundleIdentifier = "com.maclash.app"
+    public static let helperFileName = "MaClashHelper"
+    public static let helperHashFileName = "MaClashHelper.sha256"
     public static let coreFileName = "FlClashCore"
     public static let coreHashFileName = "FlClashCore.sha256"
+    public static let installDirectory = "/Library/Application Support/MaClash/helper"
+    public static let installedHelperPath = installDirectory + "/" + helperFileName
+    public static let installedHelperHashPath = installDirectory + "/" + helperHashFileName
+    public static let installedCorePath = installDirectory + "/" + coreFileName
+    public static let installedCoreHashPath = installDirectory + "/" + coreHashFileName
+    public static let launchDaemonPlistPath = "/Library/LaunchDaemons/" + plistName
     /// Relative to the calling user's home directory; the helper derives it from the audit UID.
     public static let socketRelativePath = "Library/Application Support/MaClash/run/control.sock"
 }
@@ -125,13 +133,25 @@ public final class TunnelHelperClient: @unchecked Sendable {
         } as? MaClashHelperXPCProtocol
     }
 
+    private func finish<T>(_ result: Result<T, Error>) -> Result<T, Error> {
+        if case .failure(let error) = result, let helperError = error as? TunnelHelperError {
+            switch helperError {
+            case .timeout, .xpc, .notConnected:
+                disconnect()
+            case .helperRejected, .badReply:
+                break
+            }
+        }
+        return result
+    }
+
     public func ping(timeout: TimeInterval = 3) -> Result<String, Error> {
         let box = OnceResultBox<String>()
         guard let proxy = proxy(onError: { box.complete(.failure($0)) }) else {
             return .failure(TunnelHelperError.notConnected)
         }
         proxy.ping { text in box.complete(.success(text)) }
-        return box.wait(timeout: timeout)
+        return finish(box.wait(timeout: timeout))
     }
 
     public func startCore(socketPath: String, token: String, timeout: TimeInterval = 5) -> Result<String, Error> {
@@ -147,7 +167,7 @@ public final class TunnelHelperClient: @unchecked Sendable {
                 box.complete(.failure(TunnelHelperError.helperRejected(text)))
             }
         }
-        return box.wait(timeout: timeout)
+        return finish(box.wait(timeout: timeout))
     }
 
     public func stopCore(timeout: TimeInterval = 5) -> Result<Bool, Error> {
@@ -156,7 +176,7 @@ public final class TunnelHelperClient: @unchecked Sendable {
             return .failure(TunnelHelperError.notConnected)
         }
         proxy.stopCore { success in box.complete(.success(success)) }
-        return box.wait(timeout: timeout)
+        return finish(box.wait(timeout: timeout))
     }
 }
 

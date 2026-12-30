@@ -65,11 +65,15 @@ struct PopoverView: View {
         .sheet(isPresented: $showRenameSheet) {
             renameSubscriptionSheet
         }
-        .confirmationDialog("开启虚拟网卡？", isPresented: $showTUNConfirm, titleVisibility: .visible) {
-            Button("继续开启") { model.setTUNEnabled(true) }
+        .confirmationDialog(
+            model.tunnelServiceNeedsUpdate ? "更新虚拟网卡服务？" : "安装虚拟网卡服务？",
+            isPresented: $showTUNConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(model.tunnelServiceNeedsUpdate ? "更新并开启" : "安装并开启") { model.setTUNEnabled(true) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("虚拟网卡会接管本机全部流量。首次使用需要在「系统设置 → 登录项与扩展」中允许 MaClash 后台运行。")
+            Text("虚拟网卡会接管本机全部流量。需要输入管理员密码（或触控 ID）安装系统后台服务，安装完成后即可随时开关。")
         }
         .alert("删除当前订阅？", isPresented: $showDeleteAlert) {
             Button("取消", role: .cancel) {}
@@ -204,11 +208,11 @@ struct PopoverView: View {
                     isOn: model.tunnelEnabled,
                     isBusy: model.isTunnelBusy,
                     accent: .accentColor,
-                    badgeText: model.tunnelServiceController.status == .enabled ? nil : "需授权"
+                    badgeText: model.isTunnelServiceInstalled ? nil : (model.tunnelServiceNeedsUpdate ? "需更新" : "需安装")
                 ) {
                     if model.tunnelEnabled {
                         model.setTUNEnabled(false)
-                    } else if model.tunnelServiceController.status == .enabled {
+                    } else if model.isTunnelServiceInstalled {
                         model.setTUNEnabled(true)
                     } else {
                         showTUNConfirm = true

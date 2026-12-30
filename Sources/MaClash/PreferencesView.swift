@@ -292,25 +292,27 @@ private struct MinimalSettingsView: View {
 
     var body: some View {
         Form {
-            Section("虚拟网卡（TUN）授权") {
+            Section("虚拟网卡（TUN）服务") {
                 LabeledContent("后台服务状态") {
                     StatusPill(
                         text: model.isTunnelBusy ? "切换中…" : model.tunnelStatusTitle,
                         tint: model.tunnelEnabled
                             ? .accentColor
-                            : (model.tunnelServiceController.status == .enabled ? .green : .secondary)
+                            : (model.isTunnelServiceInstalled ? .green : .secondary)
                     )
                 }
 
-                Text("首次开启虚拟网卡需在「系统设置 → 通用 → 登录项与扩展」中允许 MaClash 后台运行。")
+                Text("开启虚拟网卡需安装系统级后台服务（首次安装或版本更新时需管理员密码 / 触控 ID 授权）。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: 10) {
-                    Button("注册后台服务") { model.registerTunnelHelper() }
-                    Button("打开系统设置") { model.openTunnelSettings() }
-                    if model.tunnelServiceController.status != .notRegistered {
-                        Button("注销服务") { model.unregisterTunnelHelper() }
+                    Button(model.tunnelServiceNeedsUpdate ? "更新后台服务" : (model.isTunnelServiceInstalled ? "重新安装服务" : "安装后台服务")) {
+                        model.installTunnelHelper()
+                    }
+                    .disabled(model.tunnelEnabled)
+                    if model.tunnelServiceStatus != TunnelServiceStatus.notInstalled.rawValue {
+                        Button("卸载服务") { model.uninstallTunnelHelper() }
                             .disabled(model.tunnelEnabled)
                     }
                 }

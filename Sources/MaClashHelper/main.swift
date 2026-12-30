@@ -39,7 +39,11 @@ final class HelperEngine: @unchecked Sendable {
         let exeURL = URL(fileURLWithPath: currentExecutablePath()).resolvingSymlinksInPath()
         let exeDir = exeURL.deletingLastPathComponent()
         self.corePath = exeDir.appendingPathComponent(TunnelHelperContract.coreFileName).path
-        let hashFile = exeDir.deletingLastPathComponent().appendingPathComponent("Resources").appendingPathComponent(TunnelHelperContract.coreHashFileName)
+        let siblingHash = exeDir.appendingPathComponent(TunnelHelperContract.coreHashFileName)
+        let bundleHash = exeDir.deletingLastPathComponent()
+            .appendingPathComponent("Resources")
+            .appendingPathComponent(TunnelHelperContract.coreHashFileName)
+        let hashFile = FileManager.default.fileExists(atPath: siblingHash.path) ? siblingHash : bundleHash
         self.expectedHash = (try? String(contentsOf: hashFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         helperLog("init exe=\(exeURL.path) corePath=\(self.corePath) expectedHash=\(self.expectedHash.prefix(16))")
     }
